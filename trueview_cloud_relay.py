@@ -1,8 +1,8 @@
 """
-Trueview Cloud Relay Bridge.
+Trueview Cloud Relay Bridge (Persistent Keep-Alive HTTPS).
 Runs on a PC on the same local Wi-Fi/LAN as the Trueview IP Camera,
-reads the H.265 RTSP stream via OpenCV FFmpeg, and pushes frames over HTTPS (port 443)
-to the Render cloud AI backend so the hosted web app works from ANY network.
+reads the H.265 RTSP stream via OpenCV FFmpeg, and pushes frames over a persistent
+Keep-Alive HTTPS connection to the Render cloud AI backend for minimal latency.
 """
 import os
 import sys
@@ -10,8 +10,8 @@ import json
 import time
 import base64
 import argparse
-import urllib.request
-import urllib.error
+import http.client
+import urllib.parse
 import cv2
 
 from ai_engine.enrollment.crypto_util import BiometricVault
@@ -48,7 +48,7 @@ def main():
     parser = argparse.ArgumentParser(description="Trueview RTSP to HTTPS Cloud Relay")
     parser.add_argument("--rtsp", default=os.getenv("TRUEVIEW_RTSP_URL", ""), help="RTSP URL (optional if saved in Camera Settings)")
     parser.add_argument("--cloud", default=DEFAULT_CLOUD_API, help="Cloud API base URL")
-    parser.add_argument("--fps", type=float, default=6.0, help="Target relay FPS (default: 6)")
+    parser.add_argument("--fps", type=float, default=8.0, help="Target relay FPS (default: 8)")
     args = parser.parse_args()
 
     rtsp_url = args.rtsp.strip()
@@ -60,11 +60,27 @@ def main():
         print("[Relay] No RTSP URL configured. Connect your Trueview camera in Camera Settings first or pass --rtsp.")
         sys.exit(1)
 
-    cloud_endpoint = f"{args.cloud.rstrip('/')}/camera/frame/ingest"
+    parsed_cloud = urllib.parse.urlsplit(args.cloud.rstrip("/"))
+    use_https = parsed_cloud.scheme == "https"
+    host = parsed_cloud.netloc
+    ingest_path = f"{parsed_cloud.path}/camera/frame/ingest"
     frame_interval = 1.0 / max(1.0, args.fps)
+
     os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|stimeout;5000000|fflags;nobuffer|flags;low_delay"
 
-    print(f"[Relay] Starting Trueview Cloud Relay -> {cloud_endpoint}")
+    conn = None
+
+    def get_conn():
+        nonlocal conn
+        if conn is None:
+            conn = (
+                http.client.HTTPSConnection(host, timeout=6)
+                if use_https
+                else http.client.HTTPConnection(host, timeout=6)
+            )
+        return conn
+
+    print(f"[Relay] Starting Trueview Keep-Alive Cloud Relay -> {args.cloud}{ingest_path}")
     while True:
         cap = cv2.VideoCapture(rtsp_url, cv2.CAP_FFMPEG)
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
@@ -74,7 +90,7 @@ def main():
             time.sleep(3)
             continue
 
-        print("[Relay] Connected to Trueview RTSP stream! Pushing frames to cloud...")
+        print("[Relay] Connected to Trueview RTSP stream! Pushing frames with Keep-Alive...")
         last_push = 0.0
         while True:
             if not cap.grab():
@@ -87,13 +103,13 @@ def main():
             if not ret or frame is None:
                 continue
 
-            # Resize to 640px width for low-latency HTTPS upload & fast YuNet detection
+            # Resize to 512px width for ultra-low-latency upload & crisp YuNet detection
             h, w = frame.shape[:2]
-            if w > 640:
-                scale = 640.0 / w
-                frame = cv2.resize(frame, (640, int(h * scale)), interpolation=cv2.INTER_AREA)
+            if w > 512:
+                scale = 512.0 / w
+                frame = cv2.resize(frame, (512, int(h * scale)), interpolation=cv2.INTER_AREA)
 
-            ok, jpeg = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 68])
+            ok, jpeg = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 65])
             if not ok:
                 continue
 
@@ -105,20 +121,31 @@ def main():
             }).encode("utf-8")
 
             try:
-                req = urllib.request.Request(
-                    cloud_endpoint,
-                    data=payload,
-                    headers={"Content-Type": "application/json", "X-App-Token": API_TOKEN},
-                    method="POST"
+                c = get_conn()
+                c.request(
+                    "POST",
+                    ingest_path,
+                    body=payload,
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-App-Token": API_TOKEN,
+                        "Connection": "keep-alive"
+                    }
                 )
-                with urllib.request.urlopen(req, timeout=8) as resp:
-                    last_push = now
-            except Exception as e:
-                print(f"[Relay] Cloud upload warning: {e}")
-                time.sleep(1)
+                resp = c.getresponse()
+                resp.read()
+                last_push = now
+            except Exception:
+                try:
+                    if conn is not None:
+                        conn.close()
+                except Exception:
+                    pass
+                conn = None
+                time.sleep(0.3)
 
         cap.release()
-        time.sleep(2)
+        time.sleep(1.5)
 
 
 if __name__ == "__main__":
