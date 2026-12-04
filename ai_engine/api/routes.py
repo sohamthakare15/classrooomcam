@@ -485,8 +485,12 @@ def _resolve_saved_credentials(config: Dict[str, Any]) -> Dict[str, Any]:
 
 @router.post("/camera/connect")
 def connect_camera(req: CameraConnectRequest, auth: bool = Depends(verify_token)):
+    was_relay = camera_manager.camera_type == "RTSP_RELAY"
     config = _resolve_saved_credentials(req.model_dump(exclude_unset=True))
     res = camera_manager.switch_camera(req.cameraType, config)
+    if not res.get("success") and req.cameraType.upper() == "RTSP" and was_relay:
+        # Cloud server cannot reach private LAN IPs directly; keep Cloud Relay ready
+        res["message"] = "Saved for Classroom PC Cloud Relay (cloud server cannot reach private LAN IPs directly)."
     return res
 
 @router.post("/camera/disconnect")

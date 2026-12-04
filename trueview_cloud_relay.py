@@ -9,6 +9,8 @@ import sys
 import json
 import time
 import base64
+import logging
+from logging.handlers import RotatingFileHandler
 import argparse
 import http.client
 import urllib.parse
@@ -18,6 +20,15 @@ from ai_engine.enrollment.crypto_util import BiometricVault
 
 DEFAULT_CLOUD_API = os.getenv("CLOUD_API_URL", "https://smartclassroom-api-h96b.onrender.com").rstrip("/")
 API_TOKEN = os.getenv("AI_API_SECRET_TOKEN", "smartclassroom-secure-ipc-token-2026")
+
+os.makedirs("storage", exist_ok=True)
+logger = logging.getLogger("TrueviewRelay")
+logger.setLevel(logging.INFO)
+_handler = RotatingFileHandler(os.path.join("storage", "relay.log"), maxBytes=200 * 1024, backupCount=1, encoding="utf-8")
+_handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+logger.addHandler(_handler)
+if sys.stdout is not None:
+    logger.addHandler(logging.StreamHandler(sys.stdout))
 
 
 def load_rtsp_from_saved_config() -> tuple[str, str]:
@@ -80,69 +91,81 @@ def main():
             )
         return conn
 
-    print(f"[Relay] Starting Trueview Keep-Alive Cloud Relay -> {args.cloud}{ingest_path}")
+    logger.info(f"Starting Trueview Keep-Alive Cloud Relay -> {args.cloud}{ingest_path}")
     while True:
-        cap = cv2.VideoCapture(rtsp_url, cv2.CAP_FFMPEG)
-        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-        if not cap.isOpened():
-            print("[Relay] Waiting for Trueview RTSP stream... retrying in 3s")
-            cap.release()
-            time.sleep(3)
-            continue
-
-        print("[Relay] Connected to Trueview RTSP stream! Pushing frames with Keep-Alive...")
-        last_push = 0.0
-        while True:
-            if not cap.grab():
-                print("[Relay] Stream dropped. Reconnecting...")
-                break
-            now = time.time()
-            if now - last_push < frame_interval:
-                continue
-            ret, frame = cap.retrieve()
-            if not ret or frame is None:
+        cap = None
+        try:
+            cap = cv2.VideoCapture(rtsp_url, cv2.CAP_FFMPEG)
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            if not cap.isOpened():
+                logger.warning("Waiting for Trueview RTSP stream... retrying in 3s")
+                cap.release()
+                time.sleep(3)
                 continue
 
-            # Resize to 512px width for ultra-low-latency upload & crisp YuNet detection
-            h, w = frame.shape[:2]
-            if w > 512:
-                scale = 512.0 / w
-                frame = cv2.resize(frame, (512, int(h * scale)), interpolation=cv2.INTER_AREA)
+            logger.info("Connected to Trueview RTSP stream! Pushing frames with Keep-Alive...")
+            last_push = 0.0
+            while True:
+                if not cap.grab():
+                    logger.warning("Stream dropped. Reconnecting...")
+                    break
+                now = time.time()
+                if now - last_push < frame_interval:
+                    continue
+                ret, frame = cap.retrieve()
+                if not ret or frame is None:
+                    continue
 
-            ok, jpeg = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 65])
-            if not ok:
-                continue
+                # Resize to 512px width for ultra-low-latency upload & crisp YuNet detection
+                h, w = frame.shape[:2]
+                if w > 512:
+                    scale = 512.0 / w
+                    frame = cv2.resize(frame, (512, int(h * scale)), interpolation=cv2.INTER_AREA)
 
-            b64_img = base64.b64encode(jpeg.tobytes()).decode("utf-8")
-            payload = json.dumps({
-                "image": f"data:image/jpeg;base64,{b64_img}",
-                "source": "RTSP_RELAY",
-                "name": cam_name
-            }).encode("utf-8")
+                ok, jpeg = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 65])
+                if not ok:
+                    continue
 
-            try:
-                c = get_conn()
-                c.request(
-                    "POST",
-                    ingest_path,
-                    body=payload,
-                    headers={
-                        "Content-Type": "application/json",
-                        "X-App-Token": API_TOKEN,
-                        "Connection": "keep-alive"
-                    }
-                )
-                resp = c.getresponse()
-                resp.read()
-                last_push = now
-            except Exception:
+                b64_img = base64.b64encode(jpeg.tobytes()).decode("utf-8")
+                payload = json.dumps({
+                    "image": f"data:image/jpeg;base64,{b64_img}",
+                    "source": "RTSP_RELAY",
+                    "name": cam_name
+                }).encode("utf-8")
+
                 try:
-                    if conn is not None:
-                        conn.close()
+                    c = get_conn()
+                    c.request(
+                        "POST",
+                        ingest_path,
+                        body=payload,
+                        headers={
+                            "Content-Type": "application/json",
+                            "X-App-Token": API_TOKEN,
+                            "Connection": "keep-alive"
+                        }
+                    )
+                    resp = c.getresponse()
+                    resp.read()
+                    last_push = now
+                except Exception as e:
+                    logger.debug(f"HTTP push error (reconnecting): {e}")
+                    try:
+                        if conn is not None:
+                            conn.close()
+                    except Exception:
+                        pass
+                    conn = None
+                    time.sleep(0.3)
+        except Exception as e:
+            logger.error(f"Unexpected relay loop error: {e}")
+            time.sleep(3)
+        finally:
+            if cap is not None:
+                try:
+                    cap.release()
                 except Exception:
                     pass
-                conn = None
-                time.sleep(0.3)
 
         cap.release()
         time.sleep(1.5)

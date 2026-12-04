@@ -270,22 +270,38 @@ export default function CameraSettingsPage() {
           <div className="glass-card p-4 overflow-hidden border border-white/90 shadow-sm">
             <div className="flex items-center justify-between pb-3 mb-3 border-b border-slate-100">
               <div className="flex items-center gap-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
+                <span
+                  className={`w-2.5 h-2.5 rounded-full ${
+                    cameraStatus.status === 'CONNECTED'
+                      ? 'bg-emerald-500 animate-pulse'
+                      : 'bg-amber-500 animate-pulse'
+                  }`}
+                />
                 <span className="text-xs font-bold text-slate-800">Live AI Biometric Optical Feed</span>
               </div>
-              <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700">
-                {cameraStatus.type || 'ACTIVE'}
+              <span
+                className={`text-[10px] font-mono font-bold px-2.5 py-1 rounded-lg border ${
+                  cameraStatus.status === 'CONNECTED'
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : 'bg-slate-100 text-slate-600 border-slate-200'
+                }`}
+              >
+                {cameraStatus.type === 'RTSP_RELAY'
+                  ? 'TRUEVIEW RELAY'
+                  : cameraStatus.type === 'RTSP'
+                  ? 'RTSP IP'
+                  : cameraStatus.type || 'LOADING'}
               </span>
             </div>
 
             <div className="rounded-2xl overflow-hidden bg-slate-900 border border-slate-800">
               <CameraFeed
                 isBrowserCamera={isBrowserCamActive}
-                height="380px"
+                height="400px"
               />
             </div>
 
-            <div className="flex items-center justify-between mt-3 text-xs text-slate-500 pt-2 border-t border-slate-100">
+            <div className="flex items-center justify-between mt-3 text-xs text-slate-500 pt-2.5 border-t border-slate-100">
               <div className="flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4 text-emerald-600" />
                 <span className="font-semibold text-slate-700">YuNet 640 + SFace Embeddings Active</span>
@@ -299,7 +315,7 @@ export default function CameraSettingsPage() {
           {/* Quick Info Dashlet */}
           <div className="glass-card p-4 border border-white/90 flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-xl bg-slate-900 flex items-center justify-center text-white shadow-xs">
+              <div className="w-10 h-10 rounded-xl bg-slate-900 flex items-center justify-center text-white shadow-xs">
                 <Tv className="w-4 h-4" />
               </div>
               <div>
@@ -307,14 +323,21 @@ export default function CameraSettingsPage() {
                   {cameraStatus.name || 'Active Camera Source'}
                 </span>
                 <span className="text-[11px] font-medium text-slate-500">
-                  Status: <strong className="text-emerald-600">Connected & Ready</strong>
+                  Status:{' '}
+                  {cameraStatus.status === 'CONNECTED' ? (
+                    <strong className="text-emerald-600">
+                      {cameraStatus.type === 'RTSP_RELAY' ? 'Connected via Cloud Relay' : 'Connected & Streaming'}
+                    </strong>
+                  ) : (
+                    <strong className="text-amber-600">Waiting for Stream / Disconnected</strong>
+                  )}
                 </span>
               </div>
             </div>
             <button
               onClick={handleDisconnect}
               disabled={actionLoading}
-              className="text-xs text-rose-600 hover:text-rose-700 font-bold px-3 py-1.5 rounded-xl border border-rose-200 hover:bg-rose-50 transition-all cursor-pointer flex items-center gap-1.5"
+              className="text-xs text-rose-600 hover:text-rose-700 font-bold px-3.5 py-2 rounded-xl border border-rose-200 hover:bg-rose-50 transition-all cursor-pointer flex items-center gap-1.5"
             >
               <Power className="w-3.5 h-3.5" />
               <span>Disconnect</span>
@@ -451,15 +474,28 @@ export default function CameraSettingsPage() {
                 </div>
 
                 {activeTab === 'TRUEVIEW' && (
-                  <div>
-                    <label className="block text-slate-700 font-bold mb-1">Camera Label</label>
-                    <input
-                      type="text"
-                      value={cameraName}
-                      onChange={(e) => setCameraName(e.target.value)}
-                      placeholder="Trueview T18290S IP Camera"
-                      className="glass-input w-full text-xs"
-                    />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-slate-700 font-bold mb-1">Camera Label</label>
+                      <input
+                        type="text"
+                        value={cameraName}
+                        onChange={(e) => setCameraName(e.target.value)}
+                        placeholder="Trueview T18290S IP Camera"
+                        className="glass-input w-full text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-slate-700 font-bold mb-1">Network Transport</label>
+                      <select
+                        value={rtspTransport}
+                        onChange={(e) => setRtspTransport(e.target.value)}
+                        className="glass-input w-full text-xs"
+                      >
+                        <option value="tcp">TCP (Zero Packet Drop)</option>
+                        <option value="udp">UDP (Gigabit LAN)</option>
+                      </select>
+                    </div>
                   </div>
                 )}
 
@@ -559,17 +595,19 @@ export default function CameraSettingsPage() {
                   </div>
                 )}
 
-                <div>
-                  <label className="block text-slate-700 font-bold mb-1">Network Transport</label>
-                  <select
-                    value={rtspTransport}
-                    onChange={(e) => setRtspTransport(e.target.value)}
-                    className="glass-input w-full"
-                  >
-                    <option value="tcp">TCP (Reliable, Zero Packet Drop - Recommended)</option>
-                    <option value="udp">UDP (Low Latency, Best for Gigabit Ethernet)</option>
-                  </select>
-                </div>
+                {activeTab !== 'TRUEVIEW' && (
+                  <div>
+                    <label className="block text-slate-700 font-bold mb-1">Network Transport</label>
+                    <select
+                      value={rtspTransport}
+                      onChange={(e) => setRtspTransport(e.target.value)}
+                      className="glass-input w-full"
+                    >
+                      <option value="tcp">TCP (Reliable, Zero Packet Drop - Recommended)</option>
+                      <option value="udp">UDP (Low Latency, Best for Gigabit Ethernet)</option>
+                    </select>
+                  </div>
+                )}
 
                 <div className="pt-2 grid grid-cols-2 gap-2">
                   <button
@@ -599,16 +637,34 @@ export default function CameraSettingsPage() {
                 </div>
 
                 {activeTab === 'TRUEVIEW' && (
-                  <div className="mt-2 p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-1.5">
-                    <div className="text-[11px] font-bold text-slate-800">
-                      Using the Web-Hosted Site (Render) on External Networks?
+                  <div
+                    className={`mt-2 p-3 rounded-xl border space-y-1 ${
+                      cameraStatus.type === 'RTSP_RELAY' && cameraStatus.status === 'CONNECTED'
+                        ? 'bg-emerald-50/80 border-emerald-200'
+                        : 'bg-slate-50 border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-slate-800">
+                        Classroom PC Cloud Relay
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                          cameraStatus.type === 'RTSP_RELAY' && cameraStatus.status === 'CONNECTED'
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : 'bg-amber-100 text-amber-700'
+                        }`}
+                      >
+                        {cameraStatus.type === 'RTSP_RELAY' && cameraStatus.status === 'CONNECTED'
+                          ? 'Active & Streaming'
+                          : 'Auto-Start Ready'}
+                      </span>
                     </div>
                     <p className="text-[10px] text-slate-500 leading-relaxed">
-                      Run this relay on the classroom PC so your Trueview camera streams securely over HTTPS to the cloud dashboard from any network:
+                      {cameraStatus.type === 'RTSP_RELAY' && cameraStatus.status === 'CONNECTED'
+                        ? 'Live H.265 frames are streaming securely over HTTPS from the classroom PC.'
+                        : 'Runs silently in the background on Windows boot (setup_relay_autostart.bat) so any laptop or phone can view the feed.'}
                     </p>
-                    <code className="block text-[10px] font-mono bg-slate-900 text-emerald-400 px-2.5 py-1.5 rounded-lg select-all">
-                      python trueview_cloud_relay.py
-                    </code>
                   </div>
                 )}
               </div>
