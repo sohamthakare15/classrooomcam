@@ -32,8 +32,9 @@ export default function CameraSettingsPage() {
     name: 'Integrated Classroom Camera'
   });
 
-  // Selected Configuration Mode Tab: 'WEBCAM' | 'RTSP'
+  // Selected Configuration Mode Tab: 'WEBCAM' | 'TRUEVIEW' | 'RTSP'
   const [activeTab, setActiveTab] = useState('WEBCAM');
+  const [cameraName, setCameraName] = useState('Trueview T18290S IP Camera');
 
   // Webcam State
   const [deviceIndex, setDeviceIndex] = useState(0);
@@ -56,9 +57,30 @@ export default function CameraSettingsPage() {
 
   useEffect(() => {
     loadCameraStatus();
+    loadSavedConfig();
     const interval = setInterval(loadCameraStatus, 3000);
     return () => clearInterval(interval);
   }, []);
+
+  const loadSavedConfig = async () => {
+    try {
+      const res = await apiService.getSavedCameraConfig();
+      if (res && res.configured && res.config) {
+        const cfg = res.config;
+        if (cfg.rtspUrl) setRtspUrl(cfg.rtspUrl);
+        if (cfg.ip) setRtspIp(cfg.ip);
+        if (cfg.port) setRtspPort(cfg.port);
+        if (cfg.username) setRtspUser(cfg.username);
+        if (cfg.password) setRtspPass(cfg.password);
+        if (cfg.streamPath) setRtspPath(cfg.streamPath);
+        if (cfg.transport) setRtspTransport(cfg.transport);
+        if (cfg.name) setCameraName(cfg.name);
+        if (String(cfg.cameraType || '').toUpperCase() === 'RTSP') {
+          setActiveTab(String(cfg.name || '').toLowerCase().includes('trueview') ? 'TRUEVIEW' : 'RTSP');
+        }
+      }
+    } catch (_) {}
+  };
 
   const loadCameraStatus = async () => {
     try {
@@ -67,9 +89,8 @@ export default function CameraSettingsPage() {
         setCameraStatus(status);
         if (status.type === 'BROWSER' || status.type === 'WEBCAM') {
           setIsBrowserCamActive(true);
-        }
-        if (status.type && !['WEBCAM', 'RTSP'].includes(activeTab)) {
-          setActiveTab(status.type === 'RTSP' ? 'RTSP' : 'WEBCAM');
+        } else if (status.type === 'RTSP') {
+          setIsBrowserCamActive(false);
         }
       }
     } catch (_) {}
@@ -103,37 +124,68 @@ export default function CameraSettingsPage() {
     }
   };
 
-  // 2. Connect RTSP IP Camera
+  // 2. Test & Connect RTSP / Trueview IP Camera
+  const buildRtspPayload = () => {
+    let fullUrl = rtspUrl.trim();
+    if (!useDirectUrl && rtspIp.trim()) {
+      const authPart = rtspUser.trim()
+        ? `${encodeURIComponent(rtspUser.trim())}:${encodeURIComponent(rtspPass || '')}@`
+        : '';
+      const cleanPath = rtspPath.startsWith('/') ? rtspPath : `/${rtspPath}`;
+      fullUrl = `rtsp://${authPart}${rtspIp.trim()}:${rtspPort || 554}${cleanPath}`;
+    }
+    return {
+      cameraType: 'RTSP',
+      name: activeTab === 'TRUEVIEW' ? (cameraName.trim() || 'Trueview T18290S IP Camera') : 'Classroom IP Camera',
+      rtspUrl: fullUrl || undefined,
+      ip: rtspIp.trim() || undefined,
+      port: parseInt(rtspPort, 10) || 554,
+      username: rtspUser.trim() || undefined,
+      password: rtspPass || undefined,
+      streamPath: rtspPath || undefined,
+      transport: rtspTransport
+    };
+  };
+
+  const handleTestRTSP = async () => {
+    setActionLoading(true);
+    const payload = buildRtspPayload();
+    if (!payload.rtspUrl && !payload.ip) {
+      showFeedback('Please enter the RTSP Stream URL or Camera IP Address.', 'error');
+      setActionLoading(false);
+      return;
+    }
+    try {
+      const res = await apiService.testCamera(payload);
+      if (res.success) {
+        showFeedback(res.message || `Stream verified (${res.resolution || 'OK'})`, 'success');
+      } else {
+        showFeedback(res.error || 'RTSP stream test failed.', 'error');
+      }
+    } catch (err) {
+      showFeedback(err.message || 'RTSP test failed.', 'error');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
   const handleConnectRTSP = async () => {
     setActionLoading(true);
     setIsBrowserCamActive(false);
-    let fullUrl = rtspUrl.trim();
-    if (!useDirectUrl) {
-      const authPart = rtspUser.trim() ? `${encodeURIComponent(rtspUser)}:${encodeURIComponent(rtspPass)}@` : '';
-      fullUrl = `rtsp://${authPart}${rtspIp.trim()}:${rtspPort || 554}${rtspPath.startsWith('/') ? rtspPath : `/${rtspPath}`}`;
-    }
+    const payload = buildRtspPayload();
 
-    if (!fullUrl && useDirectUrl) {
-      showFeedback('Please enter a valid RTSP Stream URL.', 'error');
+    if (!payload.rtspUrl && !payload.ip) {
+      showFeedback('Please enter a valid RTSP Stream URL or Camera IP Address.', 'error');
       setActionLoading(false);
       return;
     }
 
     try {
-      const res = await apiService.connectCamera({
-        cameraType: 'RTSP',
-        name: 'Classroom IP Camera',
-        rtspUrl: fullUrl,
-        ip: rtspIp.trim() || undefined,
-        port: parseInt(rtspPort, 10) || 554,
-        username: rtspUser.trim() || undefined,
-        password: rtspPass || undefined,
-        streamPath: rtspPath || undefined,
-        transport: rtspTransport
-      });
+      await apiService.saveCameraConfig(payload);
+      const res = await apiService.connectCamera(payload);
 
       if (res.success) {
-        showFeedback('Connected to RTSP IP Camera stream successfully!', 'success');
+        showFeedback(`Connected to ${payload.name}! Live H.265/RTSP feed is active.`, 'success');
         loadCameraStatus();
       } else {
         showFeedback(res.error || 'Could not connect to RTSP stream.', 'error');
@@ -284,31 +336,50 @@ export default function CameraSettingsPage() {
             </div>
 
             {/* Mode Switcher Tabs */}
-            <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-2xl mb-5">
+            <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 rounded-2xl mb-5">
               <button
                 type="button"
                 onClick={() => setActiveTab('WEBCAM')}
-                className={`py-2 px-2 text-center rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 ${
+                className={`py-2 px-1.5 text-center rounded-xl text-[11px] font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
                   activeTab === 'WEBCAM'
                     ? 'bg-white text-blue-600 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <Video className="w-4 h-4" />
-                <span>Laptop Web Camera</span>
+                <Video className="w-3.5 h-3.5" />
+                <span>Webcam</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('TRUEVIEW');
+                  setCameraName('Trueview T18290S IP Camera');
+                  setRtspPort(554);
+                  setRtspPath('/ch0_0.264');
+                  setRtspTransport('tcp');
+                }}
+                className={`py-2 px-1.5 text-center rounded-xl text-[11px] font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                  activeTab === 'TRUEVIEW'
+                    ? 'bg-white text-blue-600 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span>Trueview IP</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setActiveTab('RTSP')}
-                className={`py-2 px-2 text-center rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 ${
+                className={`py-2 px-1.5 text-center rounded-xl text-[11px] font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
                   activeTab === 'RTSP'
                     ? 'bg-white text-blue-600 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <Radio className="w-4 h-4" />
-                <span>Classroom RTSP Camera</span>
+                <Radio className="w-3.5 h-3.5" />
+                <span>Generic RTSP</span>
               </button>
             </div>
 
@@ -367,15 +438,30 @@ export default function CameraSettingsPage() {
               </div>
             )}
 
-            {/* TAB 2: RTSP IP CAMERA */}
-            {activeTab === 'RTSP' && (
+            {/* TAB 2 & 3: TRUEVIEW IP CAMERA / GENERIC RTSP CAMERA */}
+            {(activeTab === 'RTSP' || activeTab === 'TRUEVIEW') && (
               <div className="space-y-3.5 text-xs">
                 <div className="p-3 bg-indigo-50/90 rounded-2xl border border-indigo-200 text-indigo-800 flex items-start gap-2">
                   <Wifi className="w-4 h-4 shrink-0 mt-0.5 text-indigo-600" />
                   <span className="font-semibold text-[11px]">
-                    Connect to ceiling-mounted ONVIF / RTSP classroom IP cameras over the institutional Wi-Fi / LAN.
+                    {activeTab === 'TRUEVIEW'
+                      ? 'Trueview T18290S (H.265 / RTSP Port 554 / Path: /ch0_0.264). Enter your camera IP or RTSP URL below — credentials are encrypted locally.'
+                      : 'Connect to ceiling-mounted ONVIF / RTSP classroom IP cameras over the institutional Wi-Fi / LAN.'}
                   </span>
                 </div>
+
+                {activeTab === 'TRUEVIEW' && (
+                  <div>
+                    <label className="block text-slate-700 font-bold mb-1">Camera Label</label>
+                    <input
+                      type="text"
+                      value={cameraName}
+                      onChange={(e) => setCameraName(e.target.value)}
+                      placeholder="Trueview T18290S IP Camera"
+                      className="glass-input w-full text-xs"
+                    />
+                  </div>
+                )}
 
                 <div className="flex items-center gap-3 pb-1 border-b border-slate-100">
                   <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-700">
@@ -485,18 +571,28 @@ export default function CameraSettingsPage() {
                   </select>
                 </div>
 
-                <div className="pt-2">
+                <div className="pt-2 grid grid-cols-2 gap-2">
                   <button
+                    type="button"
+                    onClick={handleTestRTSP}
+                    disabled={actionLoading}
+                    className="enterprise-btn-secondary justify-center text-xs py-3"
+                  >
+                    <Wifi className="w-4 h-4" />
+                    <span>Test Stream</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={handleConnectRTSP}
                     disabled={actionLoading}
-                    className="w-full enterprise-btn-primary justify-center text-xs py-3"
+                    className="enterprise-btn-primary justify-center text-xs py-3"
                   >
                     {actionLoading ? (
                       <RefreshCw className="w-4 h-4 animate-spin" />
                     ) : (
                       <>
                         <Radio className="w-4 h-4" />
-                        <span>Connect to RTSP Camera</span>
+                        <span>Save &amp; Connect</span>
                       </>
                     )}
                   </button>

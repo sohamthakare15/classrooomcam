@@ -63,12 +63,12 @@ class RTSPCamera(BaseCamera):
         self._current_reconnect_delay = self.reconnect_interval
 
     def _build_authenticated_url(self) -> str:
-        """Constructs full RTSP URL with URL-encoded credentials if present."""
+        """Constructs full RTSP URL with URL-encoded credentials if present (supports empty password)."""
         url = self.raw_rtsp_url.strip()
-        if self.username and self.password and "@" not in url:
+        if self.username and "@" not in url:
             if url.startswith("rtsp://"):
                 user_enc = urllib.parse.quote(self.username, safe="")
-                pass_enc = urllib.parse.quote(self.password, safe="")
+                pass_enc = urllib.parse.quote(self.password or "", safe="")
                 url = f"rtsp://{user_enc}:{pass_enc}@{url[7:]}"
         return url
 
@@ -108,8 +108,10 @@ class RTSPCamera(BaseCamera):
         """Dedicated background thread to consume frames, manage buffer, and auto-reconnect."""
         full_url = self._build_authenticated_url()
 
-        # Configure OpenCV FFmpeg environment options for robust TCP RTSP streaming
-        os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = f"rtsp_transport;{self.transport}|stimeout;5000000"
+        # Configure OpenCV FFmpeg environment options for robust TCP RTSP & H.265 streaming
+        os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
+            f"rtsp_transport;{self.transport}|stimeout;5000000|fflags;nobuffer|flags;low_delay"
+        )
 
         while not self._stop_event.is_set():
             try:
@@ -170,6 +172,8 @@ class RTSPCamera(BaseCamera):
                         self.frame_count += 1
 
                 cap.release()
+                if not self._stop_event.is_set():
+                    self._wait_with_backoff()
 
             except Exception as e:
                 self.status = CameraStatus.ERROR
@@ -267,10 +271,10 @@ class RTSPCamera(BaseCamera):
             return {"success": False, "error": "RTSP URL or Camera IP must be specified."}
 
         full_url = raw_url
-        if username and password and "@" not in full_url:
+        if username and "@" not in full_url:
             if full_url.startswith("rtsp://"):
                 user_enc = urllib.parse.quote(username, safe="")
-                pass_enc = urllib.parse.quote(password, safe="")
+                pass_enc = urllib.parse.quote(password or "", safe="")
                 full_url = f"rtsp://{user_enc}:{pass_enc}@{full_url[7:]}"
 
         result = {"success": False, "error": "Connection timed out."}

@@ -3,6 +3,7 @@ Camera Manager Singleton.
 Controls active camera provider (Mock, VideoFile, RTSP, Webcam)
 and yields MJPEG streaming frames for frontend rendering.
 """
+import os
 import threading
 import time
 from typing import Optional, Dict, Any, Generator, List
@@ -35,17 +36,49 @@ class CameraManager:
         self.active_camera: Optional[BaseCamera] = None
         self.camera_type: str = "WEBCAM"
 
-        # Try initializing with the Laptop Webcam by default, with automatic fallback to BrowserIngestCamera
-        laptop_cam = WebcamCamera(device_index=0, name="Laptop Integrated Webcam", width=1280, height=720)
-        if laptop_cam.start():
-            self.active_camera = laptop_cam
-            self.camera_type = "WEBCAM"
-            print("[CameraManager] Initialized with Laptop Webcam on device index 0.")
-        else:
-            print("[CameraManager] Hardware webcam not directly attached; initializing with Browser Ingest Camera.")
-            self.active_camera = BrowserIngestCamera(name="Integrated Laptop Webcam")
-            self.camera_type = "WEBCAM"
-            self.active_camera.start()
+        # 1. If a saved RTSP IP camera configuration exists, auto-connect on startup
+        saved_rtsp_started = False
+        config_file = os.path.join("storage", "camera_config.json")
+        if os.path.exists(config_file):
+            try:
+                import json
+                from ai_engine.enrollment.crypto_util import BiometricVault
+                with open(config_file, "r") as f:
+                    cfg = json.load(f)
+                if str(cfg.get("cameraType", "")).upper() == "RTSP":
+                    vault = BiometricVault()
+                    rtsp_url = vault.decrypt_text(cfg.get("rtspUrl", ""))
+                    password = vault.decrypt_text(cfg.get("password", ""))
+                    rtsp_cam = RTSPCamera(
+                        rtsp_url=rtsp_url,
+                        ip=cfg.get("ip"),
+                        port=int(cfg.get("port", 554)),
+                        stream_path=cfg.get("streamPath", "/ch0_0.264"),
+                        name=cfg.get("name", "Trueview IP Camera"),
+                        username=cfg.get("username"),
+                        password=password,
+                        transport=cfg.get("transport", "tcp")
+                    )
+                    if rtsp_cam.start():
+                        self.active_camera = rtsp_cam
+                        self.camera_type = "RTSP"
+                        saved_rtsp_started = True
+                        print(f"[CameraManager] Auto-connected saved RTSP camera: {rtsp_cam.get_masked_url()}")
+            except Exception as e:
+                print(f"[CameraManager] Saved camera config load warning: {e}")
+
+        if not saved_rtsp_started:
+            # 2. Try initializing with the Laptop Webcam by default, with automatic fallback to BrowserIngestCamera
+            laptop_cam = WebcamCamera(device_index=0, name="Laptop Integrated Webcam", width=1280, height=720)
+            if laptop_cam.start():
+                self.active_camera = laptop_cam
+                self.camera_type = "WEBCAM"
+                print("[CameraManager] Initialized with Laptop Webcam on device index 0.")
+            else:
+                print("[CameraManager] Hardware webcam not directly attached; initializing with Browser Ingest Camera.")
+                self.active_camera = BrowserIngestCamera(name="Integrated Laptop Webcam")
+                self.camera_type = "WEBCAM"
+                self.active_camera.start()
 
         self._manager_lock = threading.Lock()
         self.last_frame: Optional[np.ndarray] = None

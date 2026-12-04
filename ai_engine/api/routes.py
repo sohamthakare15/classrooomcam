@@ -403,9 +403,16 @@ def discover_onvif_cameras(timeout: float = 2.5, auth: bool = Depends(verify_tok
         "cameras": cameras
     }
 
+def _mask_rtsp_url(url: str) -> str:
+    if not url or "@" not in url:
+        return url or ""
+    prefix, rest = url.split("@", 1)
+    scheme = prefix.split("://")[0] if "://" in prefix else "rtsp"
+    return f"{scheme}://***:***@{rest}"
+
 @router.get("/camera/config")
 def get_saved_camera_config(auth: bool = Depends(verify_token)):
-    """Returns saved local camera configuration with credentials safely masked."""
+    """Returns saved local camera configuration with credentials strictly masked."""
     config_file = os.path.join("storage", "camera_config.json")
     if not os.path.exists(config_file):
         return {"configured": False}
@@ -413,40 +420,72 @@ def get_saved_camera_config(auth: bool = Depends(verify_token)):
         import json
         with open(config_file, "r") as f:
             cfg = json.load(f)
-        # Never expose cleartext password in response
         masked_cfg = dict(cfg)
-        if "password" in masked_cfg and masked_cfg["password"]:
-            masked_cfg["hasPassword"] = True
-            masked_cfg["password"] = "••••••••"
-        else:
-            masked_cfg["hasPassword"] = False
-            masked_cfg["password"] = ""
+        raw_pwd = enrollment_manager.vault.decrypt_text(masked_cfg.get("password", ""))
+        raw_url = enrollment_manager.vault.decrypt_text(masked_cfg.get("rtspUrl", ""))
+        masked_cfg["hasPassword"] = bool(raw_pwd)
+        masked_cfg["password"] = "••••••••" if raw_pwd else ""
+        if raw_url:
+            masked_cfg["rtspUrl"] = _mask_rtsp_url(raw_url)
         return {"configured": True, "config": masked_cfg}
     except Exception as e:
         return {"configured": False, "error": str(e)}
 
 @router.post("/camera/config")
 def save_camera_config(req: CameraConnectRequest, auth: bool = Depends(verify_token)):
-    """Persists camera configuration to local machine storage without cloud exposure."""
+    """Persists camera configuration to local machine storage with encrypted credentials."""
     config_file = os.path.join("storage", "camera_config.json")
     os.makedirs("storage", exist_ok=True)
     try:
         import json
         cfg_data = req.model_dump(exclude_unset=True)
-        # If password is placeholder dots, keep existing saved password
-        if cfg_data.get("password") == "••••••••" and os.path.exists(config_file):
-            with open(config_file, "r") as f:
-                old = json.load(f)
-                cfg_data["password"] = old.get("password", "")
+        old_cfg = {}
+        if os.path.exists(config_file):
+            try:
+                with open(config_file, "r") as f:
+                    old_cfg = json.load(f)
+            except Exception:
+                old_cfg = {}
+
+        # Preserve existing encrypted password/URL if masked placeholder was submitted
+        if cfg_data.get("password") == "••••••••":
+            cfg_data["password"] = old_cfg.get("password", "")
+        elif cfg_data.get("password"):
+            cfg_data["password"] = enrollment_manager.vault.encrypt_text(cfg_data["password"])
+
+        if cfg_data.get("rtspUrl") and "***:***@" in str(cfg_data["rtspUrl"]):
+            cfg_data["rtspUrl"] = old_cfg.get("rtspUrl", "")
+        elif cfg_data.get("rtspUrl"):
+            cfg_data["rtspUrl"] = enrollment_manager.vault.encrypt_text(cfg_data["rtspUrl"])
+
         with open(config_file, "w") as f:
             json.dump(cfg_data, f, indent=2)
-        return {"success": True, "message": "Camera configuration saved locally."}
+        return {"success": True, "message": "Camera configuration saved securely."}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to save camera configuration: {str(e)}")
 
+def _resolve_saved_credentials(config: Dict[str, Any]) -> Dict[str, Any]:
+    """Resolves masked placeholders from encrypted local storage without exposing them to frontend."""
+    resolved = dict(config)
+    config_file = os.path.join("storage", "camera_config.json")
+    if os.path.exists(config_file):
+        try:
+            import json
+            with open(config_file, "r") as f:
+                saved = json.load(f)
+            if resolved.get("password") == "••••••••" or (not resolved.get("password") and saved.get("password")):
+                resolved["password"] = enrollment_manager.vault.decrypt_text(saved.get("password", ""))
+            if (resolved.get("rtspUrl") and "***:***@" in str(resolved["rtspUrl"])) or (
+                not resolved.get("rtspUrl") and saved.get("rtspUrl")
+            ):
+                resolved["rtspUrl"] = enrollment_manager.vault.decrypt_text(saved.get("rtspUrl", ""))
+        except Exception:
+            pass
+    return resolved
+
 @router.post("/camera/connect")
 def connect_camera(req: CameraConnectRequest, auth: bool = Depends(verify_token)):
-    config = req.model_dump(exclude_unset=True)
+    config = _resolve_saved_credentials(req.model_dump(exclude_unset=True))
     res = camera_manager.switch_camera(req.cameraType, config)
     return res
 
@@ -466,7 +505,7 @@ def test_camera_connection(req: CameraTestRequest, auth: bool = Depends(verify_t
         return {"success": False, "error": f"File not found: {req.filePath}"}
     elif c_type == "RTSP":
         # Non-invasive probe with socket check and strict timeout
-        return RTSPCamera.test_connection(req.model_dump())
+        return RTSPCamera.test_connection(_resolve_saved_credentials(req.model_dump()))
     elif c_type == "WEBCAM":
         res = WebcamCamera.test_device(
             device_index=req.deviceIndex if req.deviceIndex is not None else 0,
