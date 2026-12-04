@@ -87,13 +87,13 @@ def main():
             if not ret or frame is None:
                 continue
 
-            # Resize to 960px width for fast HTTPS upload & crisp YuNet detection
+            # Resize to 640px width for low-latency HTTPS upload & fast YuNet detection
             h, w = frame.shape[:2]
-            if w > 960:
-                scale = 960.0 / w
-                frame = cv2.resize(frame, (960, int(h * scale)), interpolation=cv2.INTER_AREA)
+            if w > 640:
+                scale = 640.0 / w
+                frame = cv2.resize(frame, (640, int(h * scale)), interpolation=cv2.INTER_AREA)
 
-            ok, jpeg = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
+            ok, jpeg = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 68])
             if not ok:
                 continue
 

@@ -25,11 +25,11 @@ export default function CameraSettingsPage() {
 
   // Active Hardware Status
   const [cameraStatus, setCameraStatus] = useState({
-    status: 'CONNECTED',
-    type: 'WEBCAM',
+    status: 'CONNECTING',
+    type: 'LOADING',
     resolution: '1280x720',
     fps: 30,
-    name: 'Integrated Classroom Camera'
+    name: 'Detecting Camera Source...'
   });
 
   // Selected Configuration Mode Tab: 'WEBCAM' | 'TRUEVIEW' | 'RTSP'

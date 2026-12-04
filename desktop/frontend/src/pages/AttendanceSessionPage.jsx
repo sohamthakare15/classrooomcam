@@ -41,7 +41,7 @@ export default function AttendanceSessionPage() {
   const [activeSession, setActiveSession] = useState(null);
   const [sessionRecords, setSessionRecords] = useState([]);
   const [enrolledStudents, setEnrolledStudents] = useState([]);
-  const [cameraInfo, setCameraInfo] = useState({ status: 'CONNECTED', type: 'WEBCAM' });
+  const [cameraInfo, setCameraInfo] = useState({ status: 'CONNECTING', type: 'LOADING' });
   const [loading, setLoading] = useState(false);
   const [statusMessage, setStatusMessage] = useState({ text: '', type: '' });
 
