@@ -121,6 +121,8 @@ class CameraTestRequest(BaseModel):
 
 class FrameIngestRequest(BaseModel):
     image: str
+    source: Optional[str] = "BROWSER"
+    name: Optional[str] = None
 
 # Review
 class ReviewResolveRequest(BaseModel):

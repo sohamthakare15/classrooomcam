@@ -10,8 +10,9 @@ import numpy as np
 from ai_engine.camera.base import BaseCamera, CameraStatus
 
 class BrowserIngestCamera(BaseCamera):
-    def __init__(self, name: str = "Browser Web Camera (HTML5)"):
+    def __init__(self, name: str = "Browser Web Camera (HTML5)", source_type: str = "BROWSER"):
         super().__init__(name)
+        self.source_type = source_type
         self.status = CameraStatus.CONNECTED
         self._current_frame: Optional[np.ndarray] = None
         self._lock = threading.Lock()
@@ -49,7 +50,7 @@ class BrowserIngestCamera(BaseCamera):
     def get_info(self) -> Dict[str, Any]:
         return {
             "name": self.name,
-            "type": "BROWSER",
+            "type": self.source_type,
             "status": self.status.value,
             "is_simulation": False,
             "resolution": f"{self.width}x{self.height}",

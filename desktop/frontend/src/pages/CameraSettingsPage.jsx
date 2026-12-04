@@ -89,7 +89,7 @@ export default function CameraSettingsPage() {
         setCameraStatus(status);
         if (status.type === 'BROWSER' || status.type === 'WEBCAM') {
           setIsBrowserCamActive(true);
-        } else if (status.type === 'RTSP') {
+        } else if (status.type === 'RTSP' || status.type === 'RTSP_RELAY') {
           setIsBrowserCamActive(false);
         }
       }
@@ -597,6 +597,20 @@ export default function CameraSettingsPage() {
                     )}
                   </button>
                 </div>
+
+                {activeTab === 'TRUEVIEW' && (
+                  <div className="mt-2 p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-1.5">
+                    <div className="text-[11px] font-bold text-slate-800">
+                      Using the Web-Hosted Site (Render) on External Networks?
+                    </div>
+                    <p className="text-[10px] text-slate-500 leading-relaxed">
+                      Run this relay on the classroom PC so your Trueview camera streams securely over HTTPS to the cloud dashboard from any network:
+                    </p>
+                    <code className="block text-[10px] font-mono bg-slate-900 text-emerald-400 px-2.5 py-1.5 rounded-lg select-all">
+                      python trueview_cloud_relay.py
+                    </code>
+                  </div>
+                )}
               </div>
             )}
           </div>

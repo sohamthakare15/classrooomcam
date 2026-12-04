@@ -535,7 +535,11 @@ def ingest_client_camera_frame(req: FrameIngestRequest):
         nparr = np.frombuffer(raw_bytes, np.uint8)
         frame_bgr = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
         if frame_bgr is not None:
-            camera_manager.ingest_browser_frame(frame_bgr)
+            camera_manager.ingest_browser_frame(
+                frame_bgr,
+                source=req.source or "BROWSER",
+                name=req.name
+            )
             annotated = attendance_engine.process_single_frame(frame_bgr)
             camera_manager.last_processed_frame = annotated
             return {

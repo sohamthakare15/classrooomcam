@@ -173,14 +173,16 @@ class CameraManager:
         """Discovers ONVIF IP cameras on the local Wi-Fi / LAN."""
         return ONVIFDiscovery.discover_cameras(timeout_sec=timeout_sec)
 
-    def ingest_browser_frame(self, frame_bgr: np.ndarray) -> bool:
-        """Ingests a video frame sent from the client's web browser."""
+    def ingest_browser_frame(self, frame_bgr: np.ndarray, source: str = "BROWSER", name: Optional[str] = None) -> bool:
+        """Ingests a video frame sent from a client browser or Trueview Cloud Relay."""
+        src = (source or "BROWSER").upper()
+        cam_name = name or ("Trueview T18290S (Cloud Relay)" if src == "RTSP_RELAY" else "Browser Web Camera")
         with self._manager_lock:
-            if not isinstance(self.active_camera, BrowserIngestCamera):
-                browser_cam = BrowserIngestCamera(name="Browser Web Camera")
+            if not isinstance(self.active_camera, BrowserIngestCamera) or self.active_camera.source_type != src:
+                browser_cam = BrowserIngestCamera(name=cam_name, source_type=src)
                 browser_cam.start()
                 self.active_camera = browser_cam
-                self.camera_type = "BROWSER"
+                self.camera_type = src
             self.last_frame = frame_bgr
             return self.active_camera.ingest_frame(frame_bgr)
 
