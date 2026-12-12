@@ -9,6 +9,8 @@ import sys
 import json
 import time
 import base64
+import socket
+import concurrent.futures
 import logging
 from logging.handlers import RotatingFileHandler
 import argparse
@@ -101,6 +103,73 @@ def prompt_and_save_rtsp() -> tuple[str, str]:
     return rtsp_url, cam_name
 
 
+def _is_tcp_open(host: str, port: int, timeout: float = 1.0) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _local_subnets() -> list[str]:
+    prefixes = []
+    try:
+        hostname = socket.gethostname()
+        for info in socket.getaddrinfo(hostname, None, socket.AF_INET):
+            ip = info[4][0]
+            if ip.startswith("127.") or ip.startswith("169.254."):
+                continue
+            prefix = ".".join(ip.split(".")[:3])
+            if prefix not in prefixes:
+                prefixes.append(prefix)
+    except Exception:
+        pass
+    return prefixes
+
+
+def discover_rtsp_ip_on_lan(port: int = 554, preferred_last_octet: str = "180") -> str:
+    """Quickly scans local /24 Wi-Fi subnets for an open RTSP port (554)."""
+    for prefix in _local_subnets():
+        # Check preferred last octet first (e.g., .180) in 0.4s
+        candidate = f"{prefix}.{preferred_last_octet}"
+        if _is_tcp_open(candidate, port, timeout=0.5):
+            return candidate
+        targets = [f"{prefix}.{i}" for i in range(1, 255) if str(i) != preferred_last_octet]
+        def _probe(ip: str):
+            return ip if _is_tcp_open(ip, port, timeout=0.35) else None
+        with concurrent.futures.ThreadPoolExecutor(max_workers=64) as pool:
+            for found in pool.map(_probe, targets):
+                if found:
+                    return found
+    return ""
+
+
+def resolve_reachable_rtsp(rtsp_url: str, cam_name: str) -> str:
+    parsed = urllib.parse.urlsplit(rtsp_url)
+    host = parsed.hostname
+    port = parsed.port or 554
+    if host and _is_tcp_open(host, port, timeout=1.2):
+        return rtsp_url
+    last_octet = host.split(".")[-1] if host and "." in host else "180"
+    logger.warning(f"Camera {host}:{port} unreachable. Scanning local Wi-Fi for Trueview camera...")
+    new_ip = discover_rtsp_ip_on_lan(port=port, preferred_last_octet=last_octet)
+    if new_ip:
+        userinfo = ""
+        if parsed.username is not None:
+            pw = parsed.password or ""
+            userinfo = f"{parsed.username}:{pw}@"
+        new_netloc = f"{userinfo}{new_ip}:{port}"
+        new_url = urllib.parse.urlunsplit((parsed.scheme, new_netloc, parsed.path, parsed.query, parsed.fragment))
+        logger.info(f"Auto-discovered Trueview camera at {new_ip}:{port}!")
+        try:
+            with open(_standalone_config_path(), "w", encoding="utf-8") as f:
+                json.dump({"rtspUrl": new_url, "name": cam_name}, f, indent=2)
+        except Exception:
+            pass
+        return new_url
+    return rtsp_url
+
+
 def main():
     parser = argparse.ArgumentParser(description="Trueview RTSP to HTTPS Cloud Relay")
     parser.add_argument("--rtsp", default=os.getenv("TRUEVIEW_RTSP_URL", ""), help="RTSP URL (optional if saved)")
@@ -146,6 +215,13 @@ def main():
     while True:
         cap = None
         try:
+            rtsp_url = resolve_reachable_rtsp(rtsp_url, cam_name)
+            parsed_active = urllib.parse.urlsplit(rtsp_url)
+            if parsed_active.hostname and not _is_tcp_open(parsed_active.hostname, parsed_active.port or 554, timeout=1.5):
+                logger.warning("Waiting for Trueview RTSP stream on local Wi-Fi... retrying in 3s")
+                time.sleep(3)
+                continue
+
             cap = cv2.VideoCapture(rtsp_url, cv2.CAP_FFMPEG)
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             if not cap.isOpened():
