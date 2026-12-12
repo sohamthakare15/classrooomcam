@@ -16,59 +16,110 @@ import http.client
 import urllib.parse
 import cv2
 
-from ai_engine.enrollment.crypto_util import BiometricVault
+try:
+    from ai_engine.enrollment.crypto_util import BiometricVault
+except ImportError:
+    BiometricVault = None
 
 DEFAULT_CLOUD_API = os.getenv("CLOUD_API_URL", "https://smartclassroom-api-h96b.onrender.com").rstrip("/")
 API_TOKEN = os.getenv("AI_API_SECRET_TOKEN", "smartclassroom-secure-ipc-token-2026")
 
-os.makedirs("storage", exist_ok=True)
+IS_FROZEN = getattr(sys, "frozen", False)
+APPDATA_DIR = os.path.join(os.getenv("APPDATA") or os.path.expanduser("~"), "TrueviewCloudRelay")
+LOG_DIR = APPDATA_DIR if (IS_FROZEN or not os.path.isdir("storage")) else "storage"
+os.makedirs(LOG_DIR, exist_ok=True)
+
 logger = logging.getLogger("TrueviewRelay")
 logger.setLevel(logging.INFO)
-_handler = RotatingFileHandler(os.path.join("storage", "relay.log"), maxBytes=200 * 1024, backupCount=1, encoding="utf-8")
+_handler = RotatingFileHandler(os.path.join(LOG_DIR, "relay.log"), maxBytes=200 * 1024, backupCount=1, encoding="utf-8")
 _handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
 logger.addHandler(_handler)
 if sys.stdout is not None:
     logger.addHandler(logging.StreamHandler(sys.stdout))
 
 
+def _standalone_config_path() -> str:
+    os.makedirs(APPDATA_DIR, exist_ok=True)
+    return os.path.join(APPDATA_DIR, "config.json")
+
+
 def load_rtsp_from_saved_config() -> tuple[str, str]:
     config_file = os.path.join("storage", "camera_config.json")
-    if not os.path.exists(config_file):
-        return "", "Trueview IP Camera (Cloud Relay)"
+    if os.path.exists(config_file) and BiometricVault is not None:
+        try:
+            with open(config_file, "r", encoding="utf-8") as f:
+                cfg = json.load(f)
+            vault = BiometricVault()
+            rtsp_url = vault.decrypt_text(cfg.get("rtspUrl", ""))
+            password = vault.decrypt_text(cfg.get("password", ""))
+            if not rtsp_url and cfg.get("ip"):
+                user = cfg.get("username") or ""
+                auth = f"{user}:{password}@" if user else ""
+                port = cfg.get("port", 554)
+                path = cfg.get("streamPath", "/ch0_0.264")
+                if not path.startswith("/"):
+                    path = "/" + path
+                rtsp_url = f"rtsp://{auth}{cfg['ip']}:{port}{path}"
+            if rtsp_url:
+                return rtsp_url, cfg.get("name") or "Trueview T18290S IP Camera"
+        except Exception as e:
+            logger.warning(f"Could not read local camera_config.json: {e}")
+
+    standalone_cfg = _standalone_config_path()
+    if os.path.exists(standalone_cfg):
+        try:
+            with open(standalone_cfg, "r", encoding="utf-8") as f:
+                cfg = json.load(f)
+            if cfg.get("rtspUrl"):
+                return cfg["rtspUrl"], cfg.get("name") or "Trueview T18290S IP Camera"
+        except Exception as e:
+            logger.warning(f"Could not read standalone config: {e}")
+
+    return "", "Trueview T18290S IP Camera"
+
+
+def prompt_and_save_rtsp() -> tuple[str, str]:
+    if sys.stdin is None or not sys.stdin.isatty():
+        return "", "Trueview T18290S IP Camera"
+    print("\n=== Trueview IP Camera Cloud Relay Setup ===")
+    raw = input("Enter Trueview Camera IP (e.g. 10.252.117.180) or full RTSP URL: ").strip()
+    if not raw:
+        return "", "Trueview T18290S IP Camera"
+    if raw.lower().startswith("rtsp://"):
+        rtsp_url = raw
+    else:
+        user = input("Camera Username [admin]: ").strip() or "admin"
+        pw = input("Camera Password (press Enter if blank): ").strip()
+        rtsp_url = f"rtsp://{user}:{pw}@{raw}:554/ch0_0.264"
+    cam_name = "Trueview T18290S IP Camera"
     try:
-        with open(config_file, "r") as f:
-            cfg = json.load(f)
-        vault = BiometricVault()
-        rtsp_url = vault.decrypt_text(cfg.get("rtspUrl", ""))
-        password = vault.decrypt_text(cfg.get("password", ""))
-        if not rtsp_url and cfg.get("ip"):
-            user = cfg.get("username") or ""
-            auth = f"{user}:{password}@" if user else ""
-            port = cfg.get("port", 554)
-            path = cfg.get("streamPath", "/ch0_0.264")
-            if not path.startswith("/"):
-                path = "/" + path
-            rtsp_url = f"rtsp://{auth}{cfg['ip']}:{port}{path}"
-        return rtsp_url, cfg.get("name") or "Trueview IP Camera (Cloud Relay)"
+        with open(_standalone_config_path(), "w", encoding="utf-8") as f:
+            json.dump({"rtspUrl": rtsp_url, "name": cam_name}, f, indent=2)
+        print(f"Saved camera config to {_standalone_config_path()}\n")
     except Exception as e:
-        print(f"[Relay] Could not read saved camera config: {e}")
-        return "", "Trueview IP Camera (Cloud Relay)"
+        logger.warning(f"Could not save standalone config: {e}")
+    return rtsp_url, cam_name
 
 
 def main():
     parser = argparse.ArgumentParser(description="Trueview RTSP to HTTPS Cloud Relay")
-    parser.add_argument("--rtsp", default=os.getenv("TRUEVIEW_RTSP_URL", ""), help="RTSP URL (optional if saved in Camera Settings)")
+    parser.add_argument("--rtsp", default=os.getenv("TRUEVIEW_RTSP_URL", ""), help="RTSP URL (optional if saved)")
     parser.add_argument("--cloud", default=DEFAULT_CLOUD_API, help="Cloud API base URL")
     parser.add_argument("--fps", type=float, default=8.0, help="Target relay FPS (default: 8)")
+    parser.add_argument("--reconfigure", action="store_true", help="Prompt for a new Trueview IP/RTSP URL")
     args = parser.parse_args()
 
     rtsp_url = args.rtsp.strip()
-    cam_name = "Trueview IP Camera (Cloud Relay)"
-    if not rtsp_url:
+    cam_name = "Trueview T18290S IP Camera"
+    if args.reconfigure:
+        rtsp_url, cam_name = prompt_and_save_rtsp()
+    elif not rtsp_url:
         rtsp_url, cam_name = load_rtsp_from_saved_config()
+        if not rtsp_url:
+            rtsp_url, cam_name = prompt_and_save_rtsp()
 
     if not rtsp_url:
-        print("[Relay] No RTSP URL configured. Connect your Trueview camera in Camera Settings first or pass --rtsp.")
+        logger.error("No RTSP URL configured. Pass --rtsp or enter your Trueview IP when prompted.")
         sys.exit(1)
 
     parsed_cloud = urllib.parse.urlsplit(args.cloud.rstrip("/"))

@@ -15,7 +15,8 @@ import {
   Tv,
   Wifi,
   MonitorCheck,
-  Settings2
+  Settings2,
+  Download
 } from 'lucide-react';
 import { apiService } from '../services/apiService';
 import CameraFeed from '../components/CameraFeed';
@@ -663,8 +664,16 @@ export default function CameraSettingsPage() {
                     <p className="text-[10px] text-slate-500 leading-relaxed">
                       {cameraStatus.type === 'RTSP_RELAY' && cameraStatus.status === 'CONNECTED'
                         ? 'Live H.265 frames are streaming securely over HTTPS from the classroom PC.'
-                        : 'Runs silently in the background on Windows boot (setup_relay_autostart.bat) so any laptop or phone can view the feed.'}
+                        : 'Using another laptop on the camera Wi-Fi? Download & run TrueviewCloudRelay.exe once (no Python needed).'}
                     </p>
+                    <a
+                      href="/TrueviewCloudRelay.exe"
+                      download="TrueviewCloudRelay.exe"
+                      className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] font-bold text-blue-600 hover:text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 px-2.5 py-1.5 rounded-lg transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Download Cloud Relay (.exe)</span>
+                    </a>
                   </div>
                 )}
               </div>
