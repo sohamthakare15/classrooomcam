@@ -10,6 +10,7 @@ import json
 import time
 import base64
 import socket
+import threading
 import concurrent.futures
 import logging
 from logging.handlers import RotatingFileHandler
@@ -174,7 +175,7 @@ def main():
     parser = argparse.ArgumentParser(description="Trueview RTSP to HTTPS Cloud Relay")
     parser.add_argument("--rtsp", default=os.getenv("TRUEVIEW_RTSP_URL", ""), help="RTSP URL (optional if saved)")
     parser.add_argument("--cloud", default=DEFAULT_CLOUD_API, help="Cloud API base URL")
-    parser.add_argument("--fps", type=float, default=8.0, help="Target relay FPS (default: 8)")
+    parser.add_argument("--fps", type=float, default=15.0, help="Target relay FPS (default: 15)")
     parser.add_argument("--reconfigure", action="store_true", help="Prompt for a new Trueview IP/RTSP URL")
     args = parser.parse_args()
 
@@ -199,19 +200,64 @@ def main():
 
     os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|stimeout;5000000|fflags;nobuffer|flags;low_delay"
 
-    conn = None
+    # Latest-frame single-slot buffer so RTSP grab() NEVER blocks on HTTPS upload
+    frame_lock = threading.Lock()
+    frame_cond = threading.Condition(frame_lock)
+    latest_payload = {"bytes": None, "seq": 0}
+    stop_event = threading.Event()
 
-    def get_conn():
-        nonlocal conn
-        if conn is None:
-            conn = (
-                http.client.HTTPSConnection(host, timeout=6)
-                if use_https
-                else http.client.HTTPConnection(host, timeout=6)
-            )
-        return conn
+    def uploader_worker(worker_id: int):
+        conn = None
+        last_sent_seq = 0
+        while not stop_event.is_set():
+            payload = None
+            with frame_cond:
+                while latest_payload["seq"] == last_sent_seq and not stop_event.is_set():
+                    frame_cond.wait(timeout=0.5)
+                if stop_event.is_set():
+                    break
+                payload = latest_payload["bytes"]
+                # Claim this sequence immediately so the sibling worker grabs the next newer frame
+                last_sent_seq = latest_payload["seq"]
+                latest_payload["bytes"] = None
 
-    logger.info(f"Starting Trueview Keep-Alive Cloud Relay -> {args.cloud}{ingest_path}")
+            if not payload:
+                continue
+
+            try:
+                if conn is None:
+                    conn = (
+                        http.client.HTTPSConnection(host, timeout=5)
+                        if use_https
+                        else http.client.HTTPConnection(host, timeout=5)
+                    )
+                conn.request(
+                    "POST",
+                    ingest_path,
+                    body=payload,
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-App-Token": API_TOKEN,
+                        "Connection": "keep-alive"
+                    }
+                )
+                resp = conn.getresponse()
+                resp.read()
+            except Exception as e:
+                logger.debug(f"Worker {worker_id} HTTP push error (reconnecting): {e}")
+                try:
+                    if conn is not None:
+                        conn.close()
+                except Exception:
+                    pass
+                conn = None
+                time.sleep(0.2)
+
+    for wid in range(2):
+        t = threading.Thread(target=uploader_worker, args=(wid,), daemon=True)
+        t.start()
+
+    logger.info(f"Starting Trueview Async Keep-Alive Cloud Relay ({args.fps:.0f} FPS target) -> {args.cloud}{ingest_path}")
     while True:
         cap = None
         try:
@@ -230,7 +276,7 @@ def main():
                 time.sleep(3)
                 continue
 
-            logger.info("Connected to Trueview RTSP stream! Pushing frames with Keep-Alive...")
+            logger.info("Connected to Trueview RTSP stream! Pushing frames with Async Keep-Alive...")
             last_push = 0.0
             while True:
                 if not cap.grab():
@@ -243,13 +289,13 @@ def main():
                 if not ret or frame is None:
                     continue
 
-                # Resize to 512px width for ultra-low-latency upload & crisp YuNet detection
+                # Resize to 480px width & JPEG 55 (~12-15 KB/frame) for fast upload + crisp YuNet detection
                 h, w = frame.shape[:2]
-                if w > 512:
-                    scale = 512.0 / w
-                    frame = cv2.resize(frame, (512, int(h * scale)), interpolation=cv2.INTER_AREA)
+                if w > 480:
+                    scale = 480.0 / w
+                    frame = cv2.resize(frame, (480, int(h * scale)), interpolation=cv2.INTER_AREA)
 
-                ok, jpeg = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 65])
+                ok, jpeg = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 55])
                 if not ok:
                     continue
 
@@ -260,30 +306,11 @@ def main():
                     "name": cam_name
                 }).encode("utf-8")
 
-                try:
-                    c = get_conn()
-                    c.request(
-                        "POST",
-                        ingest_path,
-                        body=payload,
-                        headers={
-                            "Content-Type": "application/json",
-                            "X-App-Token": API_TOKEN,
-                            "Connection": "keep-alive"
-                        }
-                    )
-                    resp = c.getresponse()
-                    resp.read()
-                    last_push = now
-                except Exception as e:
-                    logger.debug(f"HTTP push error (reconnecting): {e}")
-                    try:
-                        if conn is not None:
-                            conn.close()
-                    except Exception:
-                        pass
-                    conn = None
-                    time.sleep(0.3)
+                with frame_cond:
+                    latest_payload["bytes"] = payload
+                    latest_payload["seq"] += 1
+                    frame_cond.notify()
+                last_push = now
         except Exception as e:
             logger.error(f"Unexpected relay loop error: {e}")
             time.sleep(3)
